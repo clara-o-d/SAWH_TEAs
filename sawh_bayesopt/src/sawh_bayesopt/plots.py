@@ -6,7 +6,7 @@ inputs are not on disk yet is reported and skipped, so this can be run after any
 figures need cartopy (the ``maps`` extra), which does not install on Sherlock: there they
 are reported and skipped too, and drawn wherever cartopy is installed.
 Global maps use viridis (purple = low, so purple = cheaper for LCOW), like the repo's
-earlier global figures. Figures go to <run-dir>/figures/.
+earlier global figures; yield runs reversed, so purple is the better end on both. Figures go to <run-dir>/figures/.
 """
 
 from __future__ import annotations
@@ -238,20 +238,23 @@ def fig_global_maps(run_dir: Path, out: Path) -> None:
             hit = shown & hit.to_numpy()
             print(f"  {name:20s} {area[hit].sum() / area[band].sum():6.1%} of land area between the polar circles, "
                   f"{pop[hit].sum() / population.population.sum():6.1%} of world population")
-        fig = plt.figure(figsize=(20, 9), layout="constrained")
-        for k, (col, label) in enumerate(MAP_COLUMNS):
-            ax = _map_axes(fig, (2, 2, k + 1))
-            ok = shown & (m[col].to_numpy() <= LCOW_MAX) if col == "lcow_usd_m3" else shown
-            ax.scatter(m.lon[~ok], m.lat[~ok], color="0.9", s=4, transform=_plate())
-            s = m[ok]
-            sc = ax.scatter(s.lon, s.lat, c=s[col], s=4, cmap="viridis", vmin=s[col].min(),
-                            vmax=LCOW_MAX if col == "lcow_usd_m3" else s[col].max(), transform=_plate())
-            fig.colorbar(sc, ax=ax, shrink=0.7, label=label, extend="max" if col == "lcow_usd_m3" else "neither")
-            ax.set_title(f"{label}: median {m.loc[shown, col].median():.2f}", loc="left")
-        fig.suptitle(f"Global optimum, tilt {tilt_mode.replace('_', ' ')}, {info} weather "
-                     f"({int(shown.sum()):,} feasible cells between the polar circles; gray: beyond them, "
-                     f"infeasible, or LCOW > {LCOW_MAX:g} USD/m³)", x=0.01, ha="left", fontweight="bold")
-        _save(fig, out / f"map_{tilt_mode}_{info}.png")
+        with plt.rc_context({"font.size": 17}):
+            fig = plt.figure(figsize=(20, 9.5), layout="constrained")
+            for k, (col, label) in enumerate(MAP_COLUMNS):
+                ax = _map_axes(fig, (2, 2, k + 1))
+                ok = shown & (m[col].to_numpy() <= LCOW_MAX) if col == "lcow_usd_m3" else shown
+                ax.scatter(m.lon[~ok], m.lat[~ok], color="0.9", s=4, transform=_plate())
+                s = m[ok]
+                sc = ax.scatter(s.lon, s.lat, c=s[col], s=4, cmap="viridis_r" if col == "water_kg_m2_day" else "viridis",
+                                vmin=s[col].min(), vmax=LCOW_MAX if col == "lcow_usd_m3" else s[col].max(),
+                                transform=_plate())
+                fig.colorbar(sc, ax=ax, shrink=0.8, label=label, extend="max" if col == "lcow_usd_m3" else "neither")
+                ax.set_title(f"{label}: median {m.loc[shown, col].median():.2f}", loc="left")
+            fig.suptitle(f"Global optimum, tilt {tilt_mode.replace('_', ' ')}, {info} weather "
+                         f"({int(shown.sum()):,} feasible cells between the polar circles)\n"
+                         f"gray: beyond them, infeasible, or LCOW > {LCOW_MAX:g} USD/m³",
+                         x=0.01, ha="left", fontweight="bold")
+            _save(fig, out / f"map_{tilt_mode}_{info}.png")
         drew = True
     if not drew:
         raise FileNotFoundError(None, None, str(run_dir / "maps_*.csv"))
