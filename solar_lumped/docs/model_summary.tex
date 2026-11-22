@@ -1,0 +1,141 @@
+\documentclass[9pt]{extarticle}
+\usepackage[margin=0.42in,top=0.35in,bottom=0.35in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,multicol,enumitem,xcolor,array}
+\usepackage[colorlinks,urlcolor=blue!60!black,linkcolor=blue!60!black]{hyperref}
+\raggedcolumns
+\setlength{\parindent}{0pt}\setlength{\parskip}{2pt}
+\setlist{nosep,leftmargin=*}
+\setlength{\columnsep}{14pt}
+\setlength{\abovedisplayskip}{2pt}\setlength{\belowdisplayskip}{2pt}
+\setlength{\abovedisplayshortskip}{1pt}\setlength{\belowdisplayshortskip}{1pt}
+% Permalinks to the source at the commit this summary was written against.
+\newcommand{\repo}{https://github.com/clara-o-d/SAWH_TEAs/blob/4b23839baacb245bdf59aa5a34c8f2be7fe7d258/solar_lumped/src/solar_lumped}
+\newcommand{\src}[3]{\href{\repo/#1\#L#2}{\texttt{#3}}}
+\newcommand{\doc}[2]{\href{#1}{\texttt{#2}}}
+\newcommand{\sect}[1]{\par\vspace{3pt}{\large\bfseries #1}\par\vspace{1pt}}
+
+\begin{document}
+{\LARGE\bfseries How the SAWH ODEs are solved in Python}\hfill{\small \texttt{solar\_lumped}, commit \texttt{4b23839}}\\[-2pt]
+\rule{\linewidth}{0.4pt}\\[-4pt]
+{\small The physics (Wilson \& D\'iaz-Mar\'in, \emph{Device} 2025, Eqs.~1--6) is in \texttt{docs/governing\_eq.tex}. This page
+covers the numerics only: what is integrated, what is solved algebraically inside the right-hand side, and how the CPU
+(SciPy) and JAX (diffrax) backends do it. Function names link to the source.}
+
+\begin{multicols}{2}
+\sect{1\quad Problem shape: an index-1 DAE turned into an ODE}
+Each half-cycle is a semi-explicit DAE
+\[
+\dot{\mathbf y}=f\bigl(t,\mathbf y,\mathbf z\bigr),\qquad 0=g\bigl(t,\mathbf y,\mathbf z\bigr),
+\]
+\vspace{-8pt}
+\begin{itemize}
+\item \textbf{Differential} $\mathbf y$: absorption $[c_w,H]$; desorption $[c_w,H,T_{cond},W]$, where $W$ is cumulative
+collected water ($\dot W=\dot m_{des}$), integrated so that yield gets the same error control as $c_w$.
+\item \textbf{Algebraic} $\mathbf z=(T_g,T_{abs},T_{gl},\dot m_{des})$: the steady heat balances (Eqs.~1, 3, 4) plus the
+consistency condition $\dot m_{des}=-M_wH_0\dot c_w(T_g)$. These are solved \emph{inside every RHS call}, so the integrator
+only ever sees an ODE. In absorption $\mathbf z$ is trivial ($T_g\!=\!T_{amb}$, $\dot m_{des}\!=\!0$).
+\item \textbf{Forcing} (weather) is piecewise-constant on the profile step $\Delta t$ (typically hourly), looked up by
+\src{simulation.py}{805}{\_profile\_index}$=\lfloor t/\Delta t\rfloor$. Every integrator is run with
+\texttt{max\_step}$=\Delta t$ so that no step skips past a change in the forcing.
+\end{itemize}
+
+\sect{2\quad Call graph (CPU)}
+{\small
+\src{simulation.py}{2104}{simulate\_annual\_year} \emph{or} \src{simulation.py}{1272}{find\_cyclic\_state}\\
+\hspace*{1em}$\to$ \src{simulation.py}{1351}{run\_daily\_cycle}\\
+\hspace*{2em}$\to$ \src{simulation.py}{884}{\_integrate\_absorption} $\to$ \texttt{solve\_ivp}(\texttt{rhs})\\
+\hspace*{2em}$\to$ \src{simulation.py}{1052}{\_integrate\_desorption} $\to$ \texttt{solve\_ivp}(\texttt{rhs})\\
+\hspace*{3em}\texttt{rhs} $\to$ \src{simulation.py}{537}{evaluate\_coupled\_rates}\\
+\hspace*{4em}$\to$ \doc{https://docs.scipy.org/doc/scipy/reference/generated/scipy.optimize.brentq.html}{brentq} over $\dot m_{des}$,
+each residual $\to$ \src{simulation.py}{400}{\_m\_des\_calc}\\
+\hspace*{5em}$\to$ \src{physics.py}{1963}{solve\_steady\_thermal} (\doc{https://docs.scipy.org/doc/scipy/reference/optimize.root-hybr.html}{root, hybr})\\
+\hspace*{5em}$\to$ \src{physics.py}{2535}{evaluate\_mass\_rates} (Eqs.~5--6)\par}
+
+\sect{3\quad One desorption RHS evaluation (CPU)}
+\begin{enumerate}
+\item Look up the weather at step $i$; floor $H$ at the dry thickness; take $T_{cond}$ from $\mathbf y$ (or from $T_{amb}$ if
+\texttt{condenser\_tracks\_ambient}).
+\item Evaluate $\dot m_{calc}(0)$: solve the heat balances with no latent load. If $\dot m_{calc}(0)\le0$ the gel cannot desorb,
+so return $\dot m_{des}=0$.
+\item Otherwise bracket $r(\dot m)=\dot m_{calc}(\dot m)-\dot m$ on $[0,\,hi]$, with $hi$ doubled up to a
+cap of $10^{-2}$\,kg\,m$^{-2}$s$^{-1}$, then call \texttt{brentq} (\texttt{xtol}$=10^{-14}$). Each $r$ call runs a full
+MINPACK \texttt{hybr} solve of 3 residuals (4 for two glass panes) at \texttt{tol}$=10^{-8}$, \emph{warm-started} from the
+previous RHS call's temperatures, which are held in a \texttt{nonlocal t\_guess}.
+\item If the result is outside the bracket (a jump, not a root) or non-finite, fall back to $\dot m_{des}=\dot c_w=0$
+rather than feed the ODE an inconsistent rate.
+\item Clip: $\dot c_w\le0$, $\dot H\le0$, $\dot H=0$ at the floor; $\dot W$ is computed from the \emph{clipped}
+$\dot c_w$, so $W$ and $c_w$ cannot disagree.
+\end{enumerate}
+
+\sect{4\quad Integrator choice (CPU)}
+\doc{https://docs.scipy.org/doc/scipy/reference/generated/scipy.integrate.solve_ivp.html}{solve\_ivp}\texttt{(method="LSODA")}
+(ODEPACK, Petzold 1983), \texttt{rtol}$=10^{-4}$, \texttt{atol}$=10^{-7}$ (rows in \texttt{parameters.xlsx}),
+\texttt{t\_eval} on the weather grid. LSODA stays in non-stiff Adams mode here. \textbf{Not Radau/BDF:} at the hydrate
+floor $\dot c_w$ jumps from $\approx\!-0.2$ to $0$ (a step discontinuity in $f$), so a finite-difference Jacobian is
+meaningless there. Radau then either fails or throws the state while still reporting \texttt{success} (observed:
+$T_{cond}\to1799\,^\circ$C). Away from the floor Radau matches LSODA to the last digit
+(\nolinkurl{test_implicit_and_explicit_solvers_agree_off_the_hydrate_floor}).
+
+\sect{5\quad Guards (raise rather than return a wrong answer)}
+\begin{itemize}
+\item \texttt{sol.success} false $\Rightarrow$ \texttt{RuntimeError}.
+\item Desorption: $|W_{end}-M_wH_0\,\Delta c_w|\le1\%$ of the drop in water inventory.
+\item Absorption: the trapezoid integral of $\dot c_w$ over the output grid must match the change in $c_w$ to 1\%,
+with a floor scaled to the loading so that a gel already at equilibrium does not trip it.
+\end{itemize}
+
+\sect{6\quad Instant-kinetics bound ($g\to\infty$)}
+Imposed as the constraint $a_w(c_w,T_g)=C_R$, not as a large $g$ (which was stiff: $>$16k steps/day). Desorption:
+\texttt{brentq} on $T_g(\dot m)-T_{eq}=0$ with $T_{eq}$ from \src{physics.py}{2269}{equilibrium\_t\_gel\_desorption\_c},
+then $\dot c_w=-\dot m/(M_wH_0)$. Absorption has \emph{no ODE}: with piecewise-constant forcing the exact trajectory is a
+staircase, one isotherm inversion per $\Delta t$ (\src{simulation.py}{809}{\_absorb\_at\_equilibrium}).
+
+\sect{7\quad JAX backend}
+Same equations, rewritten as pure, \texttt{vmap}-safe float64 functions (every branch becomes a \texttt{jnp.where}).
+\begin{itemize}
+\item \textbf{Algebraic solve:} \texttt{brentq}-around-\texttt{hybr} is replaced by a single \emph{joint} $4\times4$ Newton
+iteration in $(T_g,T_{abs},T_{gl},\dot m_{des})$, 12 fixed iterations in
+\doc{https://docs.jax.dev/en/latest/_autosummary/jax.lax.scan.html}{lax.scan}, Jacobian from
+\doc{https://docs.jax.dev/en/latest/_autosummary/jax.jacfwd.html}{jax.jacfwd}, $\dot m$ clipped to $[0,10^{-2}]$
+(\src{jax_physics.py}{716}{solve\_desorption\_state\_joint}). A separate 8-iteration Newton solve at $\dot m=0$ supplies the
+no-desorption branch. A fixed iteration count keeps the trace static, and there is no bracket to nest inside a Newton solve.
+\item \textbf{Integrator:} \doc{https://docs.kidger.site/diffrax/api/solvers/ode_solvers/}{diffrax.Tsit5} (Tsitouras 5(4))
+with a \texttt{PIDController} at the same tolerances, \texttt{dtmax}$=\Delta t$, \texttt{max\_steps}$=16384$,
+\texttt{SaveAt(t1=True)} (\src{jax_daily_cycle.py}{64}{\_make\_single}). Kvaerno3 (implicit) was $\sim$5$\times$ slower,
+because each stage re-runs the inner Newton solve.
+\item \textbf{Ragged days in one batch:} diffrax needs one static $t_1$, so weather is padded to the batch maximum length and
+the vector field returns $\dot{\mathbf y}=0$ past each instance's real length (\texttt{n\_abs\_real}, \texttt{n\_des\_real}).
+\item \textbf{Silent truncation:} solves use \texttt{throw=False} so one bad instance cannot abort the batch. Each
+instance's \texttt{ok} flag (\texttt{RESULTS.successful}) is turned into a NaN yield by
+\src{jax_daily_cycle.py}{406}{annual\_means}, so a truncated day cannot pass as a result.
+\item \textbf{Compilation:} \texttt{jit(vmap(single))} over (design $\times$ site) instances. Weather and system parameters
+are arguments, not closure constants, so one compile serves all 365 days. \texttt{build\_system\_arrays}' dict order must
+match \texttt{single()}'s positional signature.
+\end{itemize}
+
+\sect{8\quad Days, years, and the periodic state}
+\begin{itemize}
+\item \textbf{Periodic start:} vector Aitken $\Delta^2$ on the post-desorption $(c_w,H)$ map:
+$x^\ast=x-d_0\,(d_0\!\cdot\!\Delta d)/\|\Delta d\|^2$, typically 3--6 rounds instead of 100+ fixed-point cycles. CPU
+(\src{simulation.py}{1272}{find\_cyclic\_state}) exits early and detects period-2 stalls by averaging the two
+branches. JAX (\src{jax_daily_cycle.py}{472}{find\_cyclic\_state\_batched}) runs a fixed number of rounds and accepts a jump
+only if every component lands within $10\times$ its own last motion.
+\item \textbf{Year:} days are sequential, and each warm-starts from the previous day's end state. The batch axis is where
+the parallelism comes from (\src{jax_daily_cycle.py}{425}{run\_year\_batched}).
+\end{itemize}
+
+\sect{9\quad Keeping the two backends in lockstep}
+\texttt{tests/test\_cpu\_jax\_parity.py} pins annual yield to $5\times10^{-4}$ relative. It \texttt{importorskip}s
+\texttt{jax}/\texttt{diffrax}, so run it with \texttt{.venv\_gpu}: under plain \texttt{python} it skips silently and the run
+still reports green.
+\end{multicols}
+
+\vspace{-4pt}
+{\footnotesize\textbf{Solver references.} Hindmarsh, ODEPACK, \emph{Scientific Computing} (1983) 55;
+Petzold, \emph{SIAM J.~Sci.\ Stat.\ Comput.} 4 (1983) 136 (LSODA);
+Mor\'e, Garbow \& Hillstrom, MINPACK-1, ANL-80-74 (1980) (\texttt{hybr});
+Brent, \emph{Algorithms for Minimization without Derivatives} (1973), ch.~4;
+Tsitouras, \emph{Comput.\ Math.\ Appl.} 62 (2011) 770 (Tsit5);
+Kidger, \emph{On Neural Differential Equations}, PhD thesis, Oxford (2021) (diffrax);
+Aitken, \emph{Proc.\ R.~Soc.\ Edinb.} 46 (1926) 289.\par}
+\end{document}
