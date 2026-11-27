@@ -25,7 +25,7 @@ import pandas as pd
 from sawh_bayesopt import climate
 from sawh_bayesopt.optimize import SCENARIOS, THICKNESS_GRID_M, BOConfig, lcow_and_constraint, run_bo
 from sawh_bayesopt.simulate import GAP_HEADROOM_M
-from sawh_bayesopt.train import DEFAULT_RUN_DIR, scenario_context, surrogate_years
+from sawh_bayesopt.train import DEFAULT_RUN_DIR, load_selection, scenario_context, surrogate_years
 
 # Cells per batched surrogate call. Three-per-day tilt scores 136k candidates a day, ten
 # times the daily set, so it takes a tenth of the batch.
@@ -56,6 +56,7 @@ def stage_run(args) -> int:
     ctx = scenario_context(args.run_dir)
     n_cells = len(ctx["features"]["lat"])
     cells = np.array(args.cells) if args.cells else np.array_split(np.arange(n_cells), args.n_chunks)[chunk]
+    cells = cells[ctx["features"]["koppen_group"][cells] != climate.OCEAN]
     cfg = BOConfig(**json.loads((args.run_dir / "bo_config.json").read_text()))
     print(f"{tilt_mode}/{info}: {len(cells)} cells, {cfg}", flush=True)
     cand = ((THICKNESS_GRID_M - THICKNESS_GRID_M[0]) / np.ptp(THICKNESS_GRID_M))[:, None]
@@ -91,7 +92,7 @@ def stage_run(args) -> int:
 
 def stage_merge(args) -> int:
     f = climate.load_features(args.run_dir / "features.npz")
-    sel = pd.read_csv(args.run_dir / "selection.csv")
+    sel = load_selection(args.run_dir)
     d2, ood, threshold = climate.mahalanobis_ood(f["descriptors"][sel.loc[sel["split"] == "train", "cell"]],
                                                  f["descriptors"])
     for tilt_mode, info in SCENARIOS:
@@ -100,6 +101,8 @@ def stage_merge(args) -> int:
             print(f"{tilt_mode}/{info}: no parts yet")
             continue
         z = {k: np.concatenate([np.load(p)[k] for p in parts]) for k in np.load(parts[0]).files}
+        land = f["koppen_group"][z["cell"]] != climate.OCEAN  # parts run before ocean cells were skipped
+        z = {k: v[land] for k, v in z.items()}
         c, u = z["cell"], z["controls"]
         tilt = u[..., 2:5]
         table = pd.DataFrame({

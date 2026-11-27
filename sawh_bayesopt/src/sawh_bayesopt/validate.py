@@ -33,7 +33,7 @@ import pandas as pd
 from sawh_bayesopt import climate
 from sawh_bayesopt.optimize import SCENARIOS, BOConfig, lcow_and_constraint, run_bo
 from sawh_bayesopt.simulate import OFFSET_BOUNDS_H, THICKNESS_BOUNDS_M, TILT_BOUNDS_DEG
-from sawh_bayesopt.train import DEFAULT_CACHE, DEFAULT_RUN_DIR
+from sawh_bayesopt.train import DEFAULT_CACHE, DEFAULT_RUN_DIR, load_selection
 
 BUDGET, N_INIT, BATCH_SIZE = 40, 8, 8
 N_CANDIDATES = 2 ** 14
@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def stage_cells(args) -> int:
-    sel = pd.read_csv(args.run_dir / "selection.csv")
+    sel = load_selection(args.run_dir)
     test = sel[sel["split"] == "test"]
     rng = np.random.default_rng([args.seed, 3])
     share = args.n_cells / len(test)

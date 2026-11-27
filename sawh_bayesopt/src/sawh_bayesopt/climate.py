@@ -53,11 +53,16 @@ SCALARS: tuple[str, ...] = (
 # up rather than computed.
 KOPPEN_CSV = Path(__file__).resolve().parents[2] / "data" / "koppen.csv"
 DESERT_CLASSES: tuple[str, ...] = ("BWh", "BWk")
+# Open-ocean sites in the weather cache, which koppen_labels.py labels "ocean": no panel goes
+# there, so sampling, training, the global run and its tables all skip them. The cell
+# numbering keeps them, so runs indexed before they were excluded stay valid.
+OCEAN = "ocean"
 
 
 def select_cells(descriptors: np.ndarray, koppen_group: np.ndarray, koppen_class: np.ndarray, *, n_space_filling: int,
                  n_desert: int, split_fracs: tuple[float, float, float], seed: int) -> tuple[pd.DataFrame, dict]:
-    """The training locations: a space-filling subset of every cell, then extra desert cells.
+    """The training locations: a space-filling subset of every land cell, then extra desert
+    cells.
 
     Both stages are greedy subset selection (Kochenderfer & Wheeler, Algorithms for
     Optimization, 2nd ed., algorithm 16.8) on standardized descriptors: add, one at a time,
@@ -71,13 +76,15 @@ def select_cells(descriptors: np.ndarray, koppen_group: np.ndarray, koppen_class
     Returns the selection table and both stages' coverage curves (d_max after each pick).
     """
     rng = np.random.default_rng(seed)
-    z = (descriptors - descriptors.mean(axis=0)) / (descriptors.std(axis=0) + 1e-12)
+    land = np.flatnonzero(koppen_group != OCEAN)
+    d = descriptors[land]
+    z = (d - d.mean(axis=0)) / (d.std(axis=0) + 1e-12)
     chosen, curve_all = greedy_maximin_subset(z, n_space_filling, rng=rng)
-    desert = np.flatnonzero(np.isin(koppen_class, DESERT_CLASSES))
+    desert = np.flatnonzero(np.isin(koppen_class[land], DESERT_CLASSES))
     seed_local = np.flatnonzero(np.isin(desert, chosen))
     picked_local, curve_desert = greedy_maximin_subset(z[desert], len(seed_local) + n_desert, rng=rng,
                                                        initial=seed_local)
-    extra = desert[picked_local[len(seed_local):]]
+    chosen, extra = land[chosen], land[desert[picked_local[len(seed_local):]]]
 
     sel = pd.DataFrame({"cell": np.r_[chosen, extra],
                         "stage": ["space_filling"] * len(chosen) + ["desert"] * len(extra)})

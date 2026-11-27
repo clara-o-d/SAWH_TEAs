@@ -24,7 +24,7 @@ import pandas as pd  # noqa: E402
 
 from sawh_bayesopt.optimize import ACQUISITIONS, INFO_MODES, KERNELS, SCENARIOS, TILT_MODES  # noqa: E402
 from sawh_bayesopt.surrogates import FAMILIES, GRIDS  # noqa: E402
-from sawh_bayesopt.train import DEFAULT_RUN_DIR  # noqa: E402
+from sawh_bayesopt.train import DEFAULT_RUN_DIR, load_selection  # noqa: E402
 
 MAP_COLUMNS = (("lcow_usd_m3", "LCOW (USD/m³)"), ("water_kg_m2_day", "yield (kg/m²/day)"),
                ("hydrogel_thickness_mm", "hydrogel thickness (mm)"), ("tilt_mean_deg", "mean tilt (deg)"))
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
 def fig_sampling(run_dir: Path, out: Path) -> None:
     """Where the training cells are (by sampling stage and split), and how coverage
     converges as alg. 16.8 adds cells: d_max after each pick."""
-    sel = pd.read_csv(run_dir / "selection.csv")
+    sel = load_selection(run_dir)
     cov = np.load(run_dir / "coverage.npz")
     fig = plt.figure(figsize=(15, 5), layout="constrained")
     gs = fig.add_gridspec(1, 2, width_ratios=[1.8, 1])

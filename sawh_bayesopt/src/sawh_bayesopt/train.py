@@ -179,7 +179,7 @@ def stage_tune_grid(args) -> int:
     touch the test cells the validate module scores."""
     from sawh_bayesopt.optimize import THICKNESS_GRID_M
 
-    sel = pd.read_csv(args.run_dir / "selection.csv")
+    sel = load_selection(args.run_dir)
     val = sel[sel["split"] == "val"]
     rng = np.random.default_rng([args.seed, 2])
     share = args.n_cells / len(val)
@@ -250,6 +250,13 @@ def stage_tune_bo(args) -> int:
 # --- Shared by the stages above and by run_global / validate ---
 
 
+def load_selection(run_dir: Path) -> pd.DataFrame:
+    """selection.csv without ocean cells: a selection made before select_cells excluded them
+    still lists them, and their physics rows are dropped with them."""
+    sel = pd.read_csv(run_dir / "selection.csv")
+    return sel[sel["koppen_group"] != climate.OCEAN]
+
+
 def load_splits(run_dir: Path) -> dict:
     """Physics rows, split by cell, as {split: {"X", "Y", "rows"}}.
 
@@ -266,10 +273,10 @@ def load_splits(run_dir: Path) -> dict:
     rows = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     order = np.lexsort((rows["day"], rows["instance"]))
     first = order[np.r_[True, np.diff(rows["instance"][order]) != 0]]
-    keep = np.ones(len(rows["day"]), bool)
+    sel = load_selection(run_dir).set_index("cell")
+    keep = np.isin(rows["cell"], sel.index)
     keep[first] = False
     rows = {k: v[keep] for k, v in rows.items()}
-    sel = pd.read_csv(run_dir / "selection.csv").set_index("cell")
     rows["split"] = sel.loc[rows["cell"], "split"].to_numpy()
     rows["koppen_group"] = sel.loc[rows["cell"], "koppen_group"].to_numpy()
     f = climate.load_features(run_dir / "features.npz")
