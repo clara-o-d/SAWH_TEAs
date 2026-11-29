@@ -36,7 +36,9 @@ import pandas as pd
 from sawh_bayesopt.optimize import SCENARIOS
 from sawh_bayesopt.train import DEFAULT_RUN_DIR
 
-ALPHA_GRID = np.round(np.arange(0.05, 0.951, 0.05), 2)
+# Coarse below 0.9, fine above: at 0.1 m3/day the LCOW optimum sits at alpha 0.9-0.95+ (the
+# first global run, on a 0.05-0.95 grid, put 45-67% of cells on the 0.95 edge).
+ALPHA_GRID = np.round(np.r_[np.arange(0.05, 0.851, 0.05), np.arange(0.90, 0.991, 0.01)], 2)
 RELIABILITY = 0.999
 N_TRACES = 10_000
 BISECT_ITERS = 20
