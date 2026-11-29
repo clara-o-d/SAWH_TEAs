@@ -181,3 +181,21 @@ def test_physics_years_run_through_the_tilt_channel():
     for i in (0, 1):
         m = rows["instance"] == i
         np.testing.assert_array_equal(rows["state"][m][1:], rows["state_end"][m][:-1])
+
+
+def test_storage_sizing_deterministic_season_and_criteria_order():
+    """Yield only in Jan-Jun (sigma = 0, so the AR(1) traces are the climatology): every
+    year must bridge Jul-Dec, 184 days of demand, under either criterion. On noisy yield the
+    horizon tank is at least the time-based one, and both grow with demand."""
+    from sawh_bayesopt.storage import size_storage
+
+    month = pd.date_range("2024-01-01", periods=366, freq="D").month.to_numpy()
+    k = size_storage(np.where(month <= 6, 1.0, 0.0)[None], month, years=2, n_traces=4, seed=0,
+                     alphas=np.array([0.5]))
+    assert k["horizon"][0, 0] == pytest.approx(184.0, rel=1e-4)
+    assert k["time"][0, 0] == pytest.approx(184.0, rel=1e-3)
+
+    water = np.random.default_rng(0).gamma(2.0, 1.0, (2, 366))
+    k = size_storage(water, month, years=5, n_traces=500, seed=0, alphas=np.array([0.3, 0.6, 0.9]))
+    assert np.all(k["horizon"] >= k["time"] - 1e-6)
+    assert np.all(np.diff(k["horizon"] * [0.3, 0.6, 0.9], axis=1) > 0)

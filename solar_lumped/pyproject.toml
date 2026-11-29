@@ -40,6 +40,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
+"solar_lumped.data.economics" = ["*.csv"]
 "solar_lumped.data.materials" = ["*.csv"]
 "solar_lumped.weather" = ["*.csv"]
 

@@ -533,8 +533,9 @@ gross annual yield (daily yield $\times$ 365 $\times$ cycles/day), meant to stan
 downtime / non-ideal weather years -- not a modeled reliability/availability process.
 \item \textbf{No energy cost:} the system is passive solar -- no electricity, electric-heat
 assist, or per-cycle energy term exists in this package (see Eq.~\eqref{eq:annual-cost}).
-\item \textbf{Out of scope:} water transport/distribution, land, installation labor, permitting,
-and end-of-life salvage value are not modeled.
+\item \textbf{Out of scope:} water transport/distribution, installation and operating labor,
+permitting, and end-of-life salvage value are not modeled. Land has a parameter
+($c_{land}$, Eq.~\eqref{eq:annual-cost}) but defaults to 0.
 \item \textbf{No escalation:} all costs are unescalated real USD (no inflation or fuel/material
 price growth curves).
 \item \textbf{Water price} (NPV/payback only) is an external scenario input, not derived from any
@@ -591,11 +592,14 @@ $C_{sorbent} = m_{MOF}\,c_{MOF} / L_{gel}$ directly.)
 
 \textbf{Annualized system cost:}
 \begin{equation}
-C_{annual} = CRF \cdot f_{inv}\,C_{system} + C_{sorbent} + f_{maint}\,C_{system}
+C_{annual} = CRF \cdot (f_{inv}\,C_{system} + c_{land}) + C_{sorbent} + f_{maint}\,C_{system}
 \label{eq:annual-cost}
 \end{equation}
 where $C_{system} = \sum_j C_{BOM,j}$ (six BOM line items),
-$f_{inv}$ is the total investment factor, and $f_{maint}$ the maintenance cost fraction.
+$f_{inv}$ is the total investment factor, $f_{maint}$ the maintenance cost fraction, and
+$c_{land}$ the land purchase cost per m$^2$ of footprint (USD/m$^2$, default 0). Land is an
+up-front cost annualized by $CRF$; it is not scaled by $f_{inv}$ nor charged maintenance, and
+it also enters the NPV CAPEX.
 
 \textbf{No purchased-energy term:} this system is passive solar, so $C_{annual}$ has no
 electricity, electric-heat-assist, or per-extra-cycle energy term at all --

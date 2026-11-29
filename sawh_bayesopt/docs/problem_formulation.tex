@@ -133,7 +133,7 @@ which the physics finds by Aitken $\Delta^2$ extrapolation. The annual figures o
 The cost per m$^2$ of panel is (\code{solar\_lumped.economics.lcow\_from\_daily\_yield}):
 \begin{equation}
 \mathrm{LCOW}(x, \bar m) =
-\frac{\bigl(\mathrm{CRF}\cdot f_{TI} + f_{OM}\bigr)\,C_{sys} + C_{sorb}(x)}
+\frac{\bigl(\mathrm{CRF}\cdot f_{TI} + f_{OM}\bigr)\,C_{sys} + \mathrm{CRF}\cdot c_{land} + C_{sorb}(x)}
 {f_{util}\cdot 365\,\bar m/\rho_w}
 \quad [\text{USD/m}^3],
 \label{eq:lcow}
@@ -146,7 +146,8 @@ C_{sorb}(x) = \left[\frac{p_{salt}\,SL + p_{poly}}{1 + SL} + r_w\,p_{w}\right]
 \label{eq:csorb}
 \end{equation}
 The symbols are: $C_{sys}$, the flat system bill of materials; $f_{TI}$, the
-total-investment factor; $f_{OM}$, the maintenance fraction; $f_{util}$, utilization; $i$
+total-investment factor; $f_{OM}$, the maintenance fraction; $c_{land}$, the land cost per
+m$^2$ of footprint (default 0); $f_{util}$, utilization; $i$
 and $L$, the discount rate and system life; and $L_{gel}$, the gel replacement interval.
 $C_{sorb}$ is the annualized cost of re-casting the gel: the dry composite mass
 $\rho_{dry}H_0$, priced at the salt/polymer blend plus the DI water in the recipe.

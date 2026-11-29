@@ -45,7 +45,7 @@ def main(argv: list[str] | None = None) -> int:
     figures = {"sampling": fig_sampling, "surrogate_grids": fig_surrogate_grids,
                "surrogate_convergence": fig_surrogate_convergence, "surrogate_comparison": fig_surrogate_comparison,
                "bo_tuning": fig_bo_tuning, "global_maps": fig_global_maps, "scenarios": fig_scenarios,
-               "validation": fig_validation}
+               "validation": fig_validation, "storage": fig_storage}
     for name, fn in figures.items():
         if args.only and name not in args.only:
             continue
@@ -316,6 +316,30 @@ def fig_validation(run_dir: Path, out: Path) -> None:
     axes[2].set(xlabel="physics LCOW (USD/m³)", ylabel="surrogate-predicted LCOW (USD/m³)",
                 title="Surrogate fidelity at its own optima, every scenario")
     _save(fig, out / "validation.png")
+
+
+def fig_storage(run_dir: Path, out: Path) -> None:
+    """Storage against demand ratio alpha = O_c / mean yield (median and IQR over cells) under
+    both reliability criteria, and the LCOW with storage it implies: the knee as alpha -> 1
+    is the storage-vs-collector-area trade."""
+    files = sorted(run_dir.glob("storage_*.npz"))
+    if not files:
+        raise FileNotFoundError(None, None, str(run_dir / "storage_*.npz"))
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), layout="constrained")
+    for f in files:
+        z = np.load(f)
+        for c, ls in (("horizon", "-"), ("time", "--")):
+            label = f"{f.stem.removeprefix('storage_')} / {c}"
+            for ax, key in ((axes[0], f"storage_days_{c}"), (axes[1], f"lcow_{c}")):
+                q = np.percentile(z[key], [25, 50, 75], axis=0)
+                (line,) = ax.plot(z["alpha"], q[1], ls, label=label)
+                ax.fill_between(z["alpha"], q[0], q[2], color=line.get_color(), alpha=0.15)
+    axes[0].set(yscale="log", xlabel="Demand / mean yield (alpha)", ylabel="Storage (days of demand)",
+                title="Required storage, 99.9% reliability")
+    axes[1].set(yscale="log", xlabel="Demand / mean yield (alpha)", ylabel="LCOW with storage (USD/m³)",
+                title=f"LCOW with storage, demand {float(z['demand_m3_per_day']):g} m³/day")
+    axes[0].legend(fontsize=8)
+    _save(fig, out / "storage.png")
 
 
 def _map_axes(fig, spec):

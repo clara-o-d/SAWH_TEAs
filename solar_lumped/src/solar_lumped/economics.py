@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, fields
+from pathlib import Path
 from typing import Any
 
 from solar_lumped._parameters_xlsx import ECONOMICS as _ECON_XLSX
@@ -25,6 +26,7 @@ _ECON_FIELD_ROWS: dict[str, str] = {
     "maintenance_cost_fraction": "Maintenance cost fraction (f_maint)",
     "utilization_factor": "Utilization factor (f_util)",
     "hydrogel_lifetime_years": "Hydrogel lifetime (L_gel)",
+    "land_cost_usd_per_m2": "Land cost (c_land)",
     "c_am_usd_per_kg": "Acrylamide price, AM (c_AM)",
     "c_aps_usd_per_kg": "Ammonium persulfate price, APS (c_APS)",
     "c_mba_usd_per_kg": "N,N'-methylenebisacrylamide price, MBA (c_MBA)",
@@ -100,6 +102,7 @@ class LCOEconomicParams:
     maintenance_cost_fraction: float
     utilization_factor: float
     hydrogel_lifetime_years: float
+    land_cost_usd_per_m2: float
     c_am_usd_per_kg: float
     c_aps_usd_per_kg: float
     c_mba_usd_per_kg: float
@@ -269,6 +272,7 @@ def lcow_from_daily_yield(
         + sorbent_replacement
         + econ.maintenance_cost_fraction * c_system
         + annual_fan_replacement
+        + econ.capital_recovery_factor() * econ.land_cost_usd_per_m2
     )
     if not math.isfinite(annual_cost_usd):
         return FAIL_LCO
@@ -370,6 +374,7 @@ def lcow_cost_breakdown_from_daily_yield(
         segments.append((f"CAPEX: {name}", _lcow_seg(crf * inv * line_cost)))
         maintenance_annual += maint_frac * line_cost
     segments.append(("Maintenance", _lcow_seg(maintenance_annual)))
+    segments.append(("Land", _lcow_seg(crf * econ.land_cost_usd_per_m2)))
 
     salt_price = (
         salt_price_usd_per_kg
@@ -447,7 +452,7 @@ def npv_from_daily_yield(
         econ=econ,
         salt_price_usd_per_kg=salt_price_usd_per_kg,
     )
-    capex = econ.total_investment_factor * C_SYSTEM_USD
+    capex = econ.total_investment_factor * C_SYSTEM_USD + econ.land_cost_usd_per_m2
     annual_opex = sorbent_replacement + econ.maintenance_cost_fraction * C_SYSTEM_USD
     annual_revenue = gross_annual_water_m3 * float(water_price_usd_per_m3)
     annual_net_cash_flow = annual_revenue - annual_opex
@@ -479,3 +484,61 @@ def npv_from_daily_yield(
         payback_years_simple=payback_simple,
         payback_years_discounted=payback_discounted,
     )
+
+# --- Water storage: tank cost and LCOW with storage ---
+#
+# A tank turns the panel's variable daily yield into a constant demand O_c (m3/day). With the
+# collector sized so O_c is a fraction alpha of its mean utilized yield, the collector costs
+# lcow_collector / alpha per delivered m3 (the rest spills), and the tank holds K days of
+# demand, V = O_c * K. Sizing K is sawh_bayesopt.storage; this section only prices it.
+
+GAL_PER_M3: float = 264.172052
+TANK_CSV = Path(__file__).parent / "data" / "economics" / "snyder_vertical_tanks_clean.csv"
+
+
+def lcow_with_storage(lcow_collector_usd_per_m3: float, alpha: float, storage_days: float, *,
+                      demand_m3_per_day: float, econ: LCOEconomicParams) -> float:
+    """LCOW (USD per delivered m3) of collector plus tank meeting a constant demand.
+
+    The tank is capital like the BOM: annualized by CRF x f_inv plus f_maint per year, over
+    the system lifetime."""
+    tank_annual = (econ.capital_recovery_factor() * econ.total_investment_factor
+                   + econ.maintenance_cost_fraction) * storage_cost_usd(demand_m3_per_day * storage_days)
+    return float(lcow_collector_usd_per_m3 / alpha + tank_annual / (365.0 * demand_m3_per_day))
+
+
+def storage_cost_usd(volume_m3: float) -> float:
+    """Cheapest set of n identical tanks holding ``volume_m3``: min_n n C(V/n). Above the
+    break C grows faster than V, so past it several break-size tanks beat one big one; the
+    optimum n is one of the two integers around V / V_break."""
+    v = float(volume_m3) * GAL_PER_M3
+    if v <= 0.0:
+        return 0.0
+    a, b1, b2, v_break = TANK_COST_CURVE
+    return min(n * a * (v / n) ** b1 * max(1.0, v / n / v_break) ** b2
+               for n in {max(1, math.floor(v / v_break)), math.ceil(v / v_break)})
+
+
+def fit_tank_cost_curve(path: Path = TANK_CSV) -> tuple[float, float, float, float]:
+    """(a, b1, b2, V_break_gal) of C(V) = a V^b1 max(1, V / V_break)^b2 (USD, V in gallons).
+
+    Continuous two-segment least squares in log-log on the cheapest tank at each size
+    (``cheapest_BG_at_size``), the breakpoint by grid search over the interior of the data."""
+    import numpy as np
+    import pandas as pd
+
+    d = pd.read_csv(path)
+    d = d[d["cheapest_BG_at_size"]]
+    x, y = np.log(d["capacity_gal"].to_numpy(float)), np.log(d["price_usd"].to_numpy(float))
+    best = (np.inf, 0.0, None)
+    for lb in np.linspace(x.min() + 0.3, x.max() - 0.3, 2000):
+        A = np.column_stack([np.ones_like(x), x, np.maximum(0.0, x - lb)])
+        coef = np.linalg.lstsq(A, y, rcond=None)[0]
+        sse = float(((A @ coef - y) ** 2).sum())
+        if sse < best[0]:
+            best = (sse, lb, coef)
+    _sse, lb, coef = best
+    return float(np.exp(coef[0])), float(coef[1]), float(coef[2]), float(np.exp(lb))
+
+
+TANK_COST_CURVE: tuple[float, float, float, float] = fit_tank_cost_curve()

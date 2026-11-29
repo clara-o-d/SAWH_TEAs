@@ -64,3 +64,30 @@ def test_simplified_tea_drops_water_and_non_am_polymer_costs():
     assert simple.total_usd_per_m3 < full.total_usd_per_m3
     lcow_simple = lcow_from_daily_yield(econ=econ, simplified=True, **_KW)
     assert simple.total_usd_per_m3 == pytest.approx(lcow_simple)
+
+
+def test_land_cost_defaults_to_zero_and_is_annualized_by_crf():
+    base = LCOEconomicParams()
+    assert base.land_cost_usd_per_m2 == 0.0
+    land = LCOEconomicParams(land_cost_usd_per_m2=10.0)
+    breakdown = lcow_cost_breakdown_from_daily_yield(econ=land, **_KW)
+    lcow = lcow_from_daily_yield(econ=land, **_KW)
+    assert breakdown.total_usd_per_m3 == pytest.approx(lcow)
+    denom = land.utilization_factor * 365.0 * _KW["yield_per_cycle_kg_per_m2"] / 1000.0
+    expected = land.capital_recovery_factor() * 10.0 / denom
+    assert lcow - lcow_from_daily_yield(econ=base, **_KW) == pytest.approx(expected, rel=1e-6)
+    npv_base = npv_from_daily_yield(econ=base, **_KW)
+    npv_land = npv_from_daily_yield(econ=land, **_KW)
+    assert npv_land.capex_usd_per_m2 - npv_base.capex_usd_per_m2 == pytest.approx(10.0)
+
+
+def test_tank_cost_curve_fit_and_multi_tank_storage():
+    from solar_lumped.economics import GAL_PER_M3, TANK_COST_CURVE, lcow_with_storage, storage_cost_usd
+
+    a, b1, b2, v_break = TANK_COST_CURVE
+    assert (a, b1, b2, v_break) == pytest.approx((22.8, 0.605, 0.798, 2863.0), rel=2e-3)
+    assert storage_cost_usd(1000 / GAL_PER_M3) == pytest.approx(a * 1000**b1)  # one tank below the break
+    big = 12000 / GAL_PER_M3
+    assert storage_cost_usd(big) < a * 12000**b1 * (12000 / v_break) ** b2  # split into break-size tanks
+    econ = LCOEconomicParams()
+    assert lcow_with_storage(2.0, 0.5, 0.0, demand_m3_per_day=0.1, econ=econ) == pytest.approx(4.0)
