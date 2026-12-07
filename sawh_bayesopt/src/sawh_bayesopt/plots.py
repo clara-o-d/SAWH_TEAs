@@ -31,6 +31,7 @@ MAP_COLUMNS = (("lcow_usd_m3", "LCOW (USD/m³)"), ("water_kg_m2_day", "yield (kg
 # Maps show cells between the polar circles only, and LCOW up to LCOW_MAX; the rest is gray.
 POLAR_CIRCLE_DEG = 66.56
 LCOW_MAX = 10.0
+STORAGE_LCOW_MAX = 30.0
 # Per-cell population (GHS-POP 2020), from scripts/build_population.py.
 POPULATION_CSV = Path(__file__).resolve().parents[2] / "data" / "population.csv"
 
@@ -45,7 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     figures = {"sampling": fig_sampling, "surrogate_grids": fig_surrogate_grids,
                "surrogate_convergence": fig_surrogate_convergence, "surrogate_comparison": fig_surrogate_comparison,
                "bo_tuning": fig_bo_tuning, "global_maps": fig_global_maps, "scenarios": fig_scenarios,
-               "validation": fig_validation, "storage": fig_storage}
+               "validation": fig_validation, "storage": fig_storage, "storage_record": fig_storage_record}
     for name, fn in figures.items():
         if args.only and name not in args.only:
             continue
@@ -340,6 +341,40 @@ def fig_storage(run_dir: Path, out: Path) -> None:
                 title=f"LCOW with storage, demand {float(z['demand_m3_per_day']):g} m³/day")
     axes[0].legend(fontsize=8)
     _save(fig, out / "storage.png")
+
+
+def fig_storage_record(run_dir: Path, out: Path, start: str = "cyclic") -> None:
+    """For each storage_record_*.csv (storage --record-year): the smallest tank that never runs
+    dry over 2024 at the fixed area and demand, and the LCOW with it, from the ``start`` level.
+    Gray: beyond the polar circles, infeasible (cyclic: the year makes less than it delivers),
+    and on the LCOW panel LCOW above STORAGE_LCOW_MAX."""
+    from matplotlib.colors import LogNorm
+
+    files = sorted(run_dir.glob("storage_record_*.csv"))
+    if not files:
+        raise FileNotFoundError(None, None, str(run_dir / "storage_record_*.csv"))
+    for f in files:
+        m = pd.read_csv(f)
+        tank, lcow = m[f"tank_l_{start}"].to_numpy(), m[f"lcow_storage_usd_m3_{start}"].to_numpy()
+        band = m.lat.abs().to_numpy() < POLAR_CIRCLE_DEG
+        shown = band & np.isfinite(tank)
+        with plt.rc_context({"font.size": 17}):
+            fig = plt.figure(figsize=(20, 5.5), layout="constrained")
+            for k, (v, label, ok) in enumerate((
+                    (tank, "tank (L)", shown),
+                    (lcow, "LCOW with storage (USD/m³)", shown & (lcow <= STORAGE_LCOW_MAX)))):
+                ax = _map_axes(fig, (1, 2, k + 1))
+                ax.scatter(m.lon[~ok], m.lat[~ok], color="0.9", s=4, transform=_plate())
+                sc = ax.scatter(m.lon[ok], m.lat[ok], c=v[ok], s=4, cmap="viridis", transform=_plate(),
+                                norm=LogNorm(v[ok].min(), v[ok].max()) if k == 0 else None,
+                                vmax=None if k == 0 else STORAGE_LCOW_MAX)
+                fig.colorbar(sc, ax=ax, shrink=0.8, label=label, extend="neither" if k == 0 else "max")
+                ax.set_title(f"{label}: median {np.median(v[shown]):.{0 if k == 0 else 2}f}", loc="left")
+            fig.suptitle(f"{f.stem.removeprefix('storage_record_').replace('_', ' ')}: 1 m² collector, 2 L/day "
+                         f"demand, 2024 record, {start} start ({int(shown.sum()):,} feasible cells)\n"
+                         f"gray: beyond the polar circles, yield below demand, or LCOW > {STORAGE_LCOW_MAX:g} USD/m³",
+                         x=0.01, ha="left", fontweight="bold")
+            _save(fig, out / f"map_{f.stem}_{start}.png")
 
 
 def _map_axes(fig, spec):

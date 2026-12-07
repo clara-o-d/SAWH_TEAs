@@ -199,3 +199,27 @@ def test_storage_sizing_deterministic_season_and_criteria_order():
     k = size_storage(water, month, years=5, n_traces=500, seed=0, alphas=np.array([0.3, 0.6, 0.9]))
     assert np.all(k["horizon"] >= k["time"] - 1e-6)
     assert np.all(np.diff(k["horizon"] * [0.3, 0.6, 0.9], axis=1) > 0)
+
+
+def test_record_storage_three_starting_levels():
+    """2 L/day of yield in one half of the year only, demand 1 L/day (balanced). Wet first
+    half: every start needs the 184-day Jul-Dec gap. Wet second half: full and cyclic need the
+    182-day Jan-Jun gap, but an empty tank runs dry on 1 January at any size. Below balance,
+    cyclic is infeasible while full still "works" on its free initial fill."""
+    from sawh_bayesopt.storage import size_storage_record
+
+    month = pd.date_range("2024-01-01", periods=366, freq="D").month.to_numpy()
+    first, second = np.where(month <= 6, 2.0, 0.0), np.where(month > 6, 2.0, 0.0)
+    first, second = first * 366 / first.sum(), second * 366 / second.sum()  # mean exactly 1
+    k = size_storage_record(np.stack([first, second]), 1.0)
+    assert k["cyclic"] == pytest.approx([184.0, 182.0], rel=1e-6)
+    assert k["full"] == pytest.approx([184.0, 182.0], rel=1e-6)
+    assert k["empty"][0] == pytest.approx(184.0, rel=1e-6) and np.isinf(k["empty"][1])
+    k = size_storage_record(np.zeros((1, 366)), 1.0)
+    assert np.isinf(k["cyclic"][0]) and k["full"][0] == pytest.approx(366.0)
+
+    water = np.random.default_rng(0).gamma(2.0, 1.0, (3, 366))
+    k = size_storage_record(water, 1.0)
+    assert np.all(k["cyclic"] >= k["full"] - 1e-9)  # starting full is the best start
+    fin = np.isfinite(k["empty"])
+    assert np.all(k["empty"][fin] >= k["full"][fin] - 1e-6)
